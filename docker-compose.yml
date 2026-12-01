@@ -1,8 +1,8 @@
-version: "3"
 services:
   openvpn-client:
     container_name: proton-openvpn-ss
     image: wooshow/proton-openvpn-ss:latest
+    restart: unless-stopped
     privileged: true
     devices:
       - "/dev/net/tun:/dev/net/tun"
@@ -11,6 +11,21 @@ services:
       dockerfile: Dockerfile
     ports:
       - "127.0.0.1:5162:5162"
+      - "127.0.0.1:5163:8080"
+    environment:
+      # 检测模式: process | tun | connectivity | google_cn | gemini | custom
+      HEALTHZ_MODE: "google_cn"
+      # 连接成功后立即执行一次完整健康检测（如检测是否被 Google 送中）
+      POST_CONNECT_CHECK: "true"
+      # 检测不健康（如已送中或断连）时自动断开重连 OpenVPN 以更换节点 IP
+      AUTO_RECONNECT: "true"
+      # 运行期巡检间隔（秒）及触发重连的连续失败阈值
+      HEALTHZ_CHECK_INTERVAL: "30"
+      HEALTHZ_FAIL_THRESHOLD: "2"
+      # Google 判定为以下国家/地区代码时视为不健康（逗号分隔，默认 CN 即防送中）
+      HEALTHZ_BLOCK_COUNTRIES: "CN"
+      # 可选：若目录中放了多个 .ovpn 文件，重连时随机挑选不同配置
+      OPENVPN_RANDOM_CONFIG: "false"
     volumes:
       - ./conf:/data/conf
       - ./log:/data/log
