@@ -1,23 +1,39 @@
 FROM alpine:3.20
 
-RUN apk --no-cache add \
+WORKDIR /data
+
+# Install runtime dependencies
+RUN apk add --no-cache \
     bash \
     ca-certificates \
     curl \
     openresolv \
     openvpn \
     shadowsocks-rust \
-    socat
+    socat \
+    tzdata \
+    wget
 
-RUN curl -fsSL "https://raw.githubusercontent.com/ProtonVPN/scripts/master/update-resolv-conf.sh" \
-    -o "/etc/openvpn/update-resolv-conf" && \
-    chmod +x "/etc/openvpn/update-resolv-conf"
+# Create runtime directories
+RUN mkdir -p /data/conf/openvpn /data/conf/shadowsocks /data/log /etc/openvpn
 
-RUN mkdir -p /dev/net && \
-    ( [ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200 ) && \
-    chmod 600 /dev/net/tun
+# Copy OpenVPN DNS helper, default Shadowsocks config, and supervisor/healthz scripts
+COPY scripts/update-resolv-conf.sh /etc/openvpn/update-resolv-conf
+COPY conf/shadowsocks/config.json /data/conf/shadowsocks/config.json
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY healthz.sh /usr/local/bin/healthz.sh
+COPY healthz-http.sh /usr/local/bin/healthz-http.sh
 
-ENV VPN_INTERFACE=tun0 \
+RUN chmod +x \
+        /etc/openvpn/update-resolv-conf \
+        /usr/local/bin/entrypoint.sh \
+        /usr/local/bin/healthz.sh \
+        /usr/local/bin/healthz-http.sh && \
+    ln -sf /usr/local/bin/healthz.sh /usr/local/bin/healthz
+
+# Default environment variables
+ENV TZ=Asia/Shanghai \
+    VPN_INTERFACE=tun0 \
     SS_BIND_INTERFACE=true \
     HEALTHZ_MODE=google_cn \
     POST_CONNECT_CHECK=true \
@@ -28,13 +44,6 @@ ENV VPN_INTERFACE=tun0 \
     HEALTHZ_BLOCK_COUNTRIES=CN \
     HEALTHZ_HTTP_ENABLE=true \
     HEALTHZ_PORT=8080
-
-COPY entrypoint.sh /usr/local/bin/entrypoint.sh
-COPY healthz.sh /usr/local/bin/healthz.sh
-COPY healthz-http.sh /usr/local/bin/healthz-http.sh
-
-RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/healthz.sh /usr/local/bin/healthz-http.sh && \
-    ln -sf /usr/local/bin/healthz.sh /usr/local/bin/healthz
 
 EXPOSE 5162 8080
 

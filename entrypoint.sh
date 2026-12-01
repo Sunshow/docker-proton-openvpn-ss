@@ -46,7 +46,11 @@ VPN_STATE_FILE="${VPN_STATE_FILE:-/tmp/vpn_state.env}"
 HEALTHZ_CACHE_FILE="${HEALTHZ_CACHE_FILE:-/tmp/healthz_geo_cache.env}"
 INIT_RESOLV_CONF="/tmp/resolv.conf.init"
 
-mkdir -p "$LOG_DIR"
+mkdir -p "$LOG_DIR" /dev/net
+if [ ! -c /dev/net/tun ]; then
+  mknod /dev/net/tun c 10 200 2>/dev/null || true
+  chmod 600 /dev/net/tun 2>/dev/null || true
+fi
 touch "$OVPN_LOG" "$SS_LOG" "$SUPERVISOR_LOG"
 
 if [ -f /etc/resolv.conf ]; then
@@ -110,6 +114,7 @@ sleep_interruptible() {
 restore_resolv_conf() {
   if [ -f "$INIT_RESOLV_CONF" ]; then
     if command -v resolvconf >/dev/null 2>&1; then
+      resolvconf -d "${VPN_INTERFACE}.inet" >/dev/null 2>&1 || true
       resolvconf -d "${VPN_INTERFACE}.openvpn" >/dev/null 2>&1 || true
     fi
     cp -f "$INIT_RESOLV_CONF" /etc/resolv.conf 2>/dev/null || true

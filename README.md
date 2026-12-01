@@ -38,10 +38,14 @@
 - 将 OpenVPN 账号密码（两行：用户名、密码）写入 `./conf/openvpn/pass.txt`。
 - 按需修改 `./conf/shadowsocks/config.json`。
 
-### 2. 构建镜像
+### 2. 拉取或构建镜像
 
 ```shell
-docker build -t wooshow/proton-openvpn-ss:latest .
+# 直接从 Docker Hub 拉取
+docker pull sunshow/proton-openvpn-ss:latest
+
+# 或本地构建镜像
+docker build -t sunshow/proton-openvpn-ss:latest .
 ```
 
 ### 3. 启动服务

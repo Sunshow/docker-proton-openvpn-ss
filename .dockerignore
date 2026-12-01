@@ -1,0 +1,10 @@
+.git
+.gitignore
+.dockerignore
+*.md
+Jenkinsfile
+docker-compose.yml
+log/
+conf/openvpn/*.ovpn
+conf/openvpn/*.conf
+conf/openvpn/pass.txt
