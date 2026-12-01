@@ -3,7 +3,7 @@
 # Manages OpenVPN, Shadowsocks (ssserver), HTTP /healthz server,
 # post-connect Google CN ("送中") detection, and automatic reconnection.
 
-set -uo pipefail
+set -u
 
 # Paths & files
 LOG_DIR="${LOG_DIR:-/data/log}"
@@ -66,6 +66,7 @@ CONSECUTIVE_CONNECT_FAILS=0
 LAST_CHOSEN_OVPN=""
 LAST_CN_EXIT_IP=""
 SAME_CN_IP_STREAK=0
+CONNECTED_TUN_IP=""
 
 log() {
   local level="$1"
@@ -218,6 +219,22 @@ cleanup() {
 
 trap cleanup SIGTERM SIGINT
 
+is_tun_iface_up() {
+  local iface="$1"
+  if [ -r "/sys/class/net/${iface}/flags" ]; then
+    local flags
+    flags=$(cat "/sys/class/net/${iface}/flags" 2>/dev/null || printf '0x0')
+    [ $(( flags & 0x1 )) -ne 0 ]
+    return $?
+  fi
+  local link_out
+  link_out=$(ip link show dev "$iface" 2>/dev/null || true)
+  case "$link_out" in
+    *"<"*UP*">"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 wait_for_tun_up() {
   local elapsed=0
   while [ "$elapsed" -lt "$OPENVPN_CONNECT_TIMEOUT" ] && [ "$STOPPING" -eq 0 ]; do
@@ -231,10 +248,11 @@ wait_for_tun_up() {
       iface=$(ip -o -4 addr show up 2>/dev/null | awk '{print $2}' | grep -E '^tun[0-9]+' | head -n 1 || true)
     fi
 
-    if [ -n "$iface" ] && ip link show "$iface" 2>/dev/null | grep -q "UP"; then
+    if [ -n "$iface" ] && is_tun_iface_up "$iface"; then
       local tip
       tip=$(ip -o -4 addr show dev "$iface" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1 || true)
       if [ -n "$tip" ]; then
+        CONNECTED_TUN_IP="$tip"
         log "INFO" "VPN tunnel ${iface} is UP with internal IP ${tip} (took ${elapsed}s)"
         return 0
       fi
@@ -424,20 +442,45 @@ while [ "$STOPPING" -eq 0 ]; do
       break
     fi
 
-    RES_MON=$(/usr/local/bin/healthz --mode "$HEALTHZ_MODE" --ignore-state --json 2>/dev/null)
+    MON_ARGS=(--mode "$HEALTHZ_MODE" --ignore-state --json)
+    if [ "$RUNTIME_FAILS" -gt 0 ]; then
+      MON_ARGS+=(--fresh)
+    fi
+
+    RES_MON=$(/usr/local/bin/healthz "${MON_ARGS[@]}" 2>/dev/null)
     RC_MON=$?
     if [ "$RC_MON" -eq 0 ]; then
-      if [ "$RUNTIME_FAILS" -gt 0 ]; then
-        log "INFO" "Runtime healthz recovered"
+      CUR_TUN_IP=$(json_field "$RES_MON" "tun_ip")
+      if [ -n "$CUR_TUN_IP" ] && [ -n "$CONNECTED_TUN_IP" ] && [ "$CUR_TUN_IP" != "$CONNECTED_TUN_IP" ]; then
+        CONNECTED_TUN_IP="$CUR_TUN_IP"
+        RES_MON=$(/usr/local/bin/healthz --mode "$HEALTHZ_MODE" --fresh --ignore-state --json 2>/dev/null)
+        RC_MON=$?
+        if [ "$RC_MON" -eq 0 ]; then
+          log "INFO" "VPN tunnel IP changed to ${CUR_TUN_IP}, re-verified healthy (exit_ip=$(json_field "$RES_MON" "exit_ip"), google_country=$(json_field "$RES_MON" "google_country"))"
+          RUNTIME_FAILS=0
+          continue
+        fi
+      else
+        [ -n "$CUR_TUN_IP" ] && CONNECTED_TUN_IP="$CUR_TUN_IP"
+        if [ "$RUNTIME_FAILS" -gt 0 ]; then
+          log "INFO" "Runtime healthz recovered (tun_ip=${CUR_TUN_IP:-unknown}, exit_ip=$(json_field "$RES_MON" "exit_ip"), google_country=$(json_field "$RES_MON" "google_country"))"
+        fi
+        RUNTIME_FAILS=0
+        continue
       fi
-      RUNTIME_FAILS=0
-      continue
     fi
 
     RUNTIME_FAILS=$((RUNTIME_FAILS + 1))
     MON_REASON=$(json_field "$RES_MON" "reason")
     MON_DETAIL=$(json_field "$RES_MON" "detail")
     log "WARN" "Runtime healthz check failed (${RUNTIME_FAILS}/${HEALTHZ_FAIL_THRESHOLD}) [${MON_REASON}]: ${MON_DETAIL}"
+
+    # Immediate reconnect if Google classifies IP as CN ("送中") during runtime (e.g. after OpenVPN internal ping-restart)
+    if [ "$MON_REASON" = "google_sent_to_cn" ] && [ "$AUTO_RECONNECT" = "true" ]; then
+      LAST_FAIL_REASON="$MON_REASON"
+      log "WARN" "Detected sent-to-CN IP during runtime, triggering immediate OpenVPN auto-reconnect..."
+      break
+    fi
 
     if [ "$RUNTIME_FAILS" -ge "$HEALTHZ_FAIL_THRESHOLD" ]; then
       if [ "$AUTO_RECONNECT" = "true" ]; then

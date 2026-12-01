@@ -8,7 +8,7 @@
 #   - gemini       : google_cn + verify Google Gemini / NotebookLM availability (no region lock / CAPTCHA)
 #   - custom       : tun + verify custom URL, HTTP status, and optional regex rules
 
-set -uo pipefail
+set -u
 
 VPN_INTERFACE="${VPN_INTERFACE:-tun0}"
 HEALTHZ_MODE="${HEALTHZ_MODE:-google_cn}"
@@ -210,6 +210,25 @@ if [ "$MODE" = "process" ]; then
 fi
 
 # 2. TUN interface check
+LAST_TUN_FLAGS=""
+is_tun_iface_up() {
+  local iface="$1"
+  if [ -r "/sys/class/net/${iface}/flags" ]; then
+    local flags
+    flags=$(cat "/sys/class/net/${iface}/flags" 2>/dev/null || printf '0x0')
+    LAST_TUN_FLAGS="$flags"
+    [ $(( flags & 0x1 )) -ne 0 ]
+    return $?
+  fi
+  local link_out
+  link_out=$(ip link show dev "$iface" 2>/dev/null || true)
+  LAST_TUN_FLAGS="${link_out%%$'\n'*}"
+  case "$link_out" in
+    *"<"*UP*">"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 resolve_tun_iface() {
   if [ "$VPN_INTERFACE" = "auto" ]; then
     ip -o -4 addr show up 2>/dev/null | awk '{print $2}' | grep -E '^tun[0-9]+' | head -n 1
@@ -220,11 +239,11 @@ resolve_tun_iface() {
 
 if [ "${HEALTHZ_SKIP_TUN_CHECK:-false}" != "true" ]; then
   TUN_IFACE=$(resolve_tun_iface)
-  if [ -z "$TUN_IFACE" ] || ! ip link show "$TUN_IFACE" >/dev/null 2>&1; then
+  if [ -z "$TUN_IFACE" ] || { [ ! -d "/sys/class/net/${TUN_IFACE}" ] && ! ip link show dev "$TUN_IFACE" >/dev/null 2>&1; }; then
     fail_check "tun_missing" "VPN interface ${VPN_INTERFACE} does not exist"
   fi
-  if ! ip link show "$TUN_IFACE" 2>/dev/null | grep -q "UP"; then
-    fail_check "tun_down" "VPN interface ${TUN_IFACE} is down"
+  if ! is_tun_iface_up "$TUN_IFACE"; then
+    fail_check "tun_down" "VPN interface ${TUN_IFACE} is down (flags=${LAST_TUN_FLAGS:-unknown})"
   fi
   TUN_IP=$(ip -o -4 addr show dev "$TUN_IFACE" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1)
   if [ -z "$TUN_IP" ]; then

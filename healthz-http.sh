@@ -5,7 +5,7 @@
 #   GET /healthz/<mode>           -> Run specific check mode (process|tun|connectivity|google_cn|gemini|custom)
 #   GET /healthz?mode=<m>&fresh=1 -> Query parameter overrides
 
-set -uo pipefail
+set -u
 
 IFS= read -r REQ_LINE || exit 0
 REQ_LINE=$(printf '%s' "$REQ_LINE" | tr -d '\r\n')
